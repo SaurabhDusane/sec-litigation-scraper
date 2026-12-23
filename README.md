@@ -1,6 +1,13 @@
 # SEC Litigation Release Scraper
 
-A scalable data extraction pipeline for SEC.gov enforcement litigation releases. The system scrapes case listing pages, navigates to individual case detail pages, downloads and analyzes associated PDF documents (Final Judgments, SEC Complaints, Consent Orders), and extracts 39 structured fields per case into a SQLite database. Designed for knowledge graph construction and legal NLP research.
+Turns SEC litigation releases, published as separate web pages and court PDFs, into one queryable database with 39 structured fields per case. Built for knowledge graph construction and legal NLP research.
+
+- **Reads the documents, not just the page.** For each case it also downloads the linked PDFs (final judgments, complaints, consent orders) and merges what they say into the record.
+- **Survives interruptions.** Every case is saved to SQLite as soon as it's done, so a job that is stopped picks up where it left off.
+- **Limits its own pace.** At most 6 workers, a delay between requests, and a User-Agent that identifies it as academic research.
+- **Graph-ready output.** Exports to CSV and to JSON with real arrays, for tools like Neo4j.
+
+[Case study](https://portfolio-website-two-sigma-63.vercel.app/projects/sec-litigation-scraper) · [Sample output: 902 cases, 2022 to 2026](samples/) · [Usage](#usage) · [The 39 fields](#output-schema-39-fields)
 
 ---
 
