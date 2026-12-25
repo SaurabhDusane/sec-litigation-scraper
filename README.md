@@ -3,11 +3,11 @@
 Turns SEC litigation releases, published as separate web pages and court PDFs, into one queryable database with 39 structured fields per case. Built for knowledge graph construction and legal NLP research.
 
 - **Reads the documents, not just the page.** For each case it also downloads the linked PDFs (final judgments, complaints, consent orders) and merges what they say into the record.
-- **Survives interruptions.** Every case is saved to SQLite as soon as it's done, so a job that is stopped picks up where it left off.
+- **Survives interruptions.** Every case is saved to SQLite as soon as it's done, so a job that is stopped picks up where it left off, and a page that stays blocked is tried again by the next run. [Tested](#tests).
 - **Limits its own pace.** At most 6 workers, a delay between requests, and a User-Agent that identifies it as academic research.
 - **Graph-ready output.** Exports to CSV and to JSON with real arrays, for tools like Neo4j.
 
-[Case study](https://portfolio-website-two-sigma-63.vercel.app/projects/sec-litigation-scraper) · [Sample output: 902 cases, 2022 to 2026](samples/) · [Usage](#usage) · [The 39 fields](#output-schema-39-fields)
+[Case study](https://portfolio-website-two-sigma-63.vercel.app/projects/sec-litigation-scraper) · [Sample output: 902 cases, 2022 to 2026](samples/) · [Full export: 10,914 releases, 1993 to 2026](https://drive.google.com/file/d/1MFdAlob31V0gCB2edQZtUjAhtkCOlaH4/view?usp=sharing) · [Usage](#usage) · [The 39 fields](#output-schema-39-fields)
 
 ---
 
@@ -22,6 +22,8 @@ Turns SEC litigation releases, published as separate web pages and court PDFs, i
 - [Knowledge Graph Applications](#knowledge-graph-applications)
 - [PDF Analysis Pipeline](#pdf-analysis-pipeline)
 - [HPC Deployment (ASU Sol)](#hpc-deployment-asu-sol)
+- [Tests](#tests)
+- [Can outcomes be predicted?](#can-outcomes-be-predicted)
 - [Project Structure](#project-structure)
 - [Acknowledgments](#acknowledgments)
 
@@ -139,7 +141,7 @@ python sec_litigation_scraper_v8.py scrape --year 2026 --month 3 --pages 2
 python sec_litigation_scraper_v8.py scrape --rss-only
 ```
 
-All scrape operations are **crash-safe**. If the process is interrupted (SLURM walltime, network failure, Ctrl+C), re-running the same command resumes from the last completed case. Cases already in the database are skipped automatically.
+All scrape operations are **crash-safe**. If the process is interrupted (SLURM walltime, network failure, Ctrl+C), re-running the same command resumes from the last completed case. Cases already in the database are skipped automatically. A release or listing page that could not be fetched is not saved, and the run says at the end how many there were, so running the command again picks them up.
 
 ### Exporting
 
@@ -369,8 +371,39 @@ sbatch sec_scraper_v8.sbatch
 - 2-second delay between requests per worker
 - 1-second delay before each PDF download
 - User-Agent header identifies the scraper as academic research
-- Exponential backoff on HTTP 429 (rate limit) responses
+- Up to 3 tries per page, waiting 3 and then 6 seconds after a block or rate limit
 - Maximum 6 concurrent workers to avoid overwhelming SEC.gov
+
+---
+
+## Tests
+
+```bash
+python -m unittest discover tests
+```
+
+The tests run the real scraper against a stand-in for SEC.gov with 60 releases:
+
+- every page is refused twice before it answers: all 60 are saved
+- the scraper is killed partway and started again: all 60 are saved, and none of the saved ones is fetched twice
+- every fifth release is refused for a whole run: the run reports the 12 it missed, and the next one saves them
+- a listing page is refused for a whole run: the run says so
+
+They don't cover SEC.gov's own firewall, which can only be tried on the real site.
+
+---
+
+## Can outcomes be predicted?
+
+Not from what is known when a case is filed, at least not from these fields. `experiments/outcome_prediction.py` trains a stacking ensemble on the court, SEC office, year, charges, topics, roles and business area of the 7,491 releases in the full export that record how the case ended. The text is left out, because it says how the case ended.
+
+| Outcome | Accuracy, 5 folds | Always guessing the most common | Accuracy, 2015 onwards | Always guessing |
+|---|---|---|---|---|
+| Settled by consent | 78% | 78% | 68% | 70% |
+| Civil penalty | 59% | 54% | 57% | 50% |
+| Disgorgement | 67% | 69% | 78% | 78% |
+
+The accuracies look decent until they are put next to guessing. Only civil penalties come out ahead, by 5 to 6 points. Outcomes were read from the releases by pattern matching, not checked by hand. Full numbers are in `experiments/outcome_prediction.json`.
 
 ---
 
@@ -384,6 +417,8 @@ sec-litigation-scraper/
     README.md                        This file
     LICENSE                          MIT License
     samples/                         Sample output files
+    tests/                           Blocked pages and restarts
+    experiments/                     Outcome prediction, with results
 ```
 
 ## Acknowledgments
