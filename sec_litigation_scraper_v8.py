@@ -71,6 +71,7 @@ PDF_MAX_PAGES   = 200       # read every page
 PDF_MAX_SIZE_MB = 50
 CURL_TIMEOUT    = 60
 MAX_RETRIES     = 3
+RETRY_DELAY     = 3.0       # wait before the 2nd try; twice that before the 3rd
 DEFAULT_WORKERS = 3          # concurrent workers (be polite)
 MAX_WORKERS     = 6
 
@@ -331,7 +332,7 @@ async def curl_fetch_async(url: str, output_file: str = None,
                 log.warning(f"    curl error: {e}")
 
         if attempt < retries - 1:
-            await asyncio.sleep(3 * (attempt + 1))
+            await asyncio.sleep(RETRY_DELAY * (attempt + 1))
 
     return None
 
@@ -1026,16 +1027,13 @@ async def process_entry(entry, db, sem, worker_id):
     await asyncio.sleep(REQUEST_DELAY)
     detail_html = await curl_fetch_async(entry["detail_url"], semaphore=sem)
 
-    if detail_html:
-        case = parse_detail_to_case(detail_html, entry)
-    else:
-        case = LitigationCase(
-            date=entry.get("date",""), respondent=entry["respondent"],
-            citation=entry.get("citation",""), source_url=url,
-            case_title=f"SEC v. {entry['respondent']}",
-            summary=entry.get("rss_desc",""),
-        )
+    if not detail_html:
+        # Not saved: a saved case is skipped by later runs, so an empty one would never be fetched again.
         db.log_scrape(url, "error", "Detail page fetch failed")
+        log.warning(f"  [W{worker_id}] ✗ {entry['respondent']}: not fetched, the next run will try again")
+        return False
+
+    case = parse_detail_to_case(detail_html, entry)
 
     # PDF analysis
     if entry.get("pdf_links"):
@@ -1069,6 +1067,7 @@ async def run_pipeline(args):
     except: sys.exit("ERROR: curl not found")
 
     all_entries = []
+    failed_pages = 0
 
     # ── RSS feed ──
     log.info("\n📡 RSS feed...")
@@ -1089,6 +1088,7 @@ async def run_pipeline(args):
             await asyncio.sleep(REQUEST_DELAY)
             html = await curl_fetch_async(url, semaphore=sem)
             if not html:
+                failed_pages += 1
                 log.info(f"  Page {pn} failed — stopping"); break
             entries = parse_listing_html(html)
             if not entries:
@@ -1111,7 +1111,9 @@ async def run_pipeline(args):
             log.info(f"\n📄 Page {pn}/{pages}: {url}")
             await asyncio.sleep(REQUEST_DELAY)
             html = await curl_fetch_async(url, semaphore=sem)
-            if not html: continue
+            if not html:
+                failed_pages += 1
+                continue
             entries = parse_listing_html(html)
             all_entries.extend(entries)
             log.info(f"  {len(entries)} entries")
@@ -1134,14 +1136,22 @@ async def run_pipeline(args):
 
     # Process in batches to avoid overwhelming
     batch_size = workers * 2
+    failed = 0
     for i in range(0, len(tasks), batch_size):
         batch = tasks[i:i + batch_size]
-        await asyncio.gather(*batch, return_exceptions=True)
+        for entry, result in zip(unique[i:], await asyncio.gather(*batch, return_exceptions=True)):
+            if isinstance(result, Exception):
+                log.error(f"  {entry['detail_url']}: {result!r}")
+            failed += result is False or isinstance(result, Exception)
         log.info(f"  --- Batch {i//batch_size + 1} complete ({db.case_count()} in DB) ---")
 
     log.info(f"\n{'='*64}")
     log.info(f"  PIPELINE COMPLETE")
     log.info(f"  Total cases in DB: {db.case_count()}")
+    if failed:
+        log.warning(f"  {failed} release{'s' if failed != 1 else ''} could not be fetched. Run the same command again to retry.")
+    if failed_pages:
+        log.warning(f"  {failed_pages} listing page{'s' if failed_pages != 1 else ''} could not be fetched, so some releases may be missing. Run the same command again.")
     log.info(f"  Database: {args.db} ({os.path.getsize(args.db)/1024/1024:.1f}MB)")
     log.info(f"{'='*64}")
 
